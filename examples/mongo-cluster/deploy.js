@@ -1008,7 +1008,7 @@ class DstackDeployer {
 
     if (needsFetch) {
       log.info('Fetching CVM list to get missing app IDs...');
-      const listOutput = await vmmCli('list', '--json');
+      const listOutput = await vmmCli('lsvm', '--json');
 
       // Parse CVM list
       try {
