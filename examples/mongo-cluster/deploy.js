@@ -31,11 +31,13 @@ const NODES = {
   "prod6-eth": "11",
 }
 
-// Helper function to execute phala CLI commands
-async function cloudCli(...args) {
+const VMM_CLI_PATH = './vmm-cli.py';
+
+// Helper function to execute vmm CLI commands
+async function vmmCli(...args) {
   const { spawn } = require('child_process');
-  const command = 'npx';
-  const fullArgs = ['phala', ...args];
+  const command = VMM_CLI_PATH;
+  const fullArgs = [...args];
 
   log.debug(`Executing: ${command} ${fullArgs.join(' ')}`);
 
@@ -69,7 +71,7 @@ async function cloudCli(...args) {
   });
 }
 
-class PhalaDeployer {
+class DstackDeployer {
   constructor() {
     this.scriptDir = __dirname;
     this.configFile = path.join(this.scriptDir, 'deployment-config.json');
@@ -103,14 +105,13 @@ class PhalaDeployer {
   // Generate default configuration
   generateDefaultConfig() {
     const defaultConfig = {
-      kms: "kms_dA2M76mq",
+      dstack_gateway: "localhost:8080", // Default dstack gateway endpoint
       os_image: "dstack-dev-0.5.4",
       vpc_server: {
         name: "mongodb-vpc-server",
         cpu: 1,
         memory: "2G",
         storage: "20G",
-        node: "prod6-eth",
         composeFile: "vpc-server.yaml"
       },
       nodes: [
@@ -120,7 +121,6 @@ class PhalaDeployer {
           cpu: 2,
           memory: "8G",
           storage: "200G",
-          node: "prod6-eth",
           composeFile: "mongodb.yaml"
         },
         {
@@ -129,7 +129,6 @@ class PhalaDeployer {
           cpu: 2,
           memory: "8G",
           storage: "200G",
-          node: "prod6-eth",
           composeFile: "mongodb.yaml"
         },
         {
@@ -138,7 +137,6 @@ class PhalaDeployer {
           cpu: 2,
           memory: "8G",
           storage: "200G",
-          node: "prod6-eth",
           composeFile: "mongodb.yaml"
         }
       ],
@@ -147,7 +145,6 @@ class PhalaDeployer {
         cpu: 1,
         memory: "2G",
         storage: "20G",
-        node: "prod6-eth",
         composeFile: "mongo-app.yaml"
       }
     };
@@ -158,20 +155,20 @@ class PhalaDeployer {
     process.exit(0);
   }
 
-  // Check authentication
-  async checkAuth() {
+  // Check dstack-vmm environment
+  async checkVmmEnv() {
     try {
-      log.info('Checking authentication status...');
-      execSync('npx phala auth status', { stdio: 'pipe' });
-      log.success('Authentication verified ✓');
+      log.info('Checking vmm-cli environment...');
+      execSync(VMM_CLI_PATH + ' --version', { stdio: 'pipe' });
+      log.success('vmm-cli verified ✓');
     } catch (error) {
-      log.error('Not authenticated with Phala Network');
-      log.info('Please run: npx phala auth login');
+      log.error('vmm-cli not found or not working');
+      log.info('Please ensure vmm-cli is installed and configured');
       process.exit(1);
     }
   }
 
-  // Execute phala deploy command in specific working directory
+  // Execute vmm-cli deploy command in specific working directory
   async executeDeploy(args, workingDir = null) {
     const originalCwd = process.cwd();
 
@@ -183,7 +180,7 @@ class PhalaDeployer {
       }
 
       // Execute the deploy command
-      const output = await cloudCli('deploy', ...args);
+      const output = await vmmCli('deploy', ...args);
       return output;
     } finally {
       // Always restore original working directory
@@ -204,13 +201,9 @@ class PhalaDeployer {
         return info.app_id;
       }
     }
-    const nodeId = NODES[config.node];
-    if (!nodeId) {
-      throw new Error(`Node ID not found for node: ${config.node}`);
-    }
     // Validate configuration
-    if (!this.config.kms) {
-      throw new Error('KMS ID is not configured');
+    if (!this.config.dstack_gateway) {
+      throw new Error('Dstack gateway is not configured');
     }
     if (!this.config.os_image) {
       throw new Error('OS image is not configured');
@@ -224,8 +217,8 @@ class PhalaDeployer {
     // Copy compose file to deployment directory
     log.debug('Deployment parameters:');
     log.debug(`  Name: ${config.name}, vCPU: ${config.cpu}, Memory: ${config.memory}`);
-    log.debug(`  Disk: ${config.storage}, Node: ${config.node} (ID: ${nodeId})`);
-    log.debug(`  KMS: ${this.config.kms}, Image: ${this.config.os_image}`);
+    log.debug(`  Disk: ${config.storage}, Gateway: ${this.config.dstack_gateway}`);
+    log.debug(`  Image: ${this.config.os_image}`);
 
     if (!config.composeFile.startsWith('/')) {
       config.composeFile = path.join(this.scriptDir, config.composeFile);
@@ -240,9 +233,8 @@ class PhalaDeployer {
       '--vcpu', config.cpu.toString(),
       '--memory', config.memory,
       '--disk-size', config.storage,
-      '--node-id', nodeId,
-      '--kms-id', this.config.kms,
-      '--image', this.config.os_image
+      '--image', this.config.os_image,
+      '--gateway', this.config.dstack_gateway
     ];
 
     if (config.envFile) {
@@ -397,7 +389,7 @@ class PhalaDeployer {
 
   // Step 1: Deploy VPC server with dummy container
   async deployStep1() {
-    await this.checkAuth();
+    await this.checkVmmEnv();
     this.loadConfig();
 
     log.info('Step 1: Deploying VPC server with dummy container...');
@@ -425,7 +417,7 @@ class PhalaDeployer {
 
   // Step 2: Deploy MongoDB nodes
   async deployStep2() {
-    await this.checkAuth();
+    await this.checkVmmEnv();
     this.loadConfig();
 
     log.info('Step 2: Deploying MongoDB nodes...');
@@ -502,7 +494,7 @@ class PhalaDeployer {
     process.chdir(vpcDeploymentDir);
 
     try {
-      const upgradeOutput = await cloudCli('cvms', 'upgrade', currentVpcAppId,
+      const upgradeOutput = await vmmCli('upgrade', currentVpcAppId,
         '--compose', targetCompose
       );
       log.info('VPC server upgrade command completed');
@@ -549,7 +541,7 @@ class PhalaDeployer {
 
   // Show status of deployed cluster
   async showStatus(watch = false, interval = 5000) {
-    await this.checkAuth();
+    await this.checkVmmEnv();
 
     const showStatusOnce = async () => {
       // Clear screen if in watch mode
@@ -598,11 +590,11 @@ class PhalaDeployer {
         }
 
         if (!watch) {
-          log.info('Fetching CVM status from Phala Cloud...');
+          log.info('Fetching CVM status from vmm-cli...');
         }
 
-        // Get all CVMs from Phala Cloud
-        const output = await cloudCli('cvms', 'list', '--json');
+        // Get all CVMs from vmm-cli
+        const output = await vmmCli('lsvm', '--json');
 
         // Extract JSON from mixed output
         let allCvms;
@@ -879,7 +871,7 @@ class PhalaDeployer {
 
   // Deploy test app
   async deployApp() {
-    await this.checkAuth();
+    await this.checkVmmEnv();
     this.loadConfig();
 
     // Check if VPC server exists
@@ -925,7 +917,7 @@ class PhalaDeployer {
 
       // Get app info
       try {
-        const appInfo = await cloudCli('cvms', 'get', `app_${appId}`);
+        const appInfo = await vmmCli('get', `app_${appId}`);
         console.log('\nApp details:');
         console.log(appInfo);
       } catch (error) {
@@ -941,7 +933,7 @@ class PhalaDeployer {
 
   // Destroy all deployed CVMs
   async teardown(removeDeploymentDir = false) {
-    await this.checkAuth();
+    await this.checkVmmEnv();
 
     console.log('\n⚠️  WARNING: This will delete all deployed CVMs for this cluster');
     console.log('═'.repeat(80));
@@ -1016,7 +1008,7 @@ class PhalaDeployer {
 
     if (needsFetch) {
       log.info('Fetching CVM list to get missing app IDs...');
-      const listOutput = await cloudCli('cvms', 'list', '--json');
+      const listOutput = await vmmCli('list', '--json');
 
       // Parse CVM list
       try {
@@ -1057,13 +1049,13 @@ class PhalaDeployer {
           continue;
         }
 
-        // Change to deployment directory for phala CLI context
+        // Change to deployment directory for vmm CLI context
         const originalDir = process.cwd();
         process.chdir(config.deploymentDir);
 
         try {
-          // Delete the CVM using phala CLI with the correct app_id
-          await cloudCli('cvms', 'delete', appId, '--force');
+          // Delete the CVM using vmm CLI with the correct app_id
+          await vmmCli('delete', appId, '--force');
 
           log.success(`✓ Deleted ${config.name}`);
           successCount++;
@@ -1136,7 +1128,7 @@ class PhalaDeployer {
 
 // Main execution
 async function main() {
-  const deployer = new PhalaDeployer();
+  const deployer = new DstackDeployer();
   const command = process.argv[2];
   const args = process.argv.slice(3);
 
@@ -1197,6 +1189,9 @@ async function main() {
       console.log('');
       console.log('  # Monitor deployments:');
       console.log('  node deploy.js status --watch        # Monitor cluster status');
+      console.log('\nPrerequisites:');
+      console.log('  - vmm-cli must be installed and configured');
+      console.log('  - dstack gateway must be running and accessible');
       console.log('\nEnvironment variables:');
       console.log('  DEBUG=1              Enable debug output');
       process.exit(1);
